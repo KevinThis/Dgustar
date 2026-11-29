@@ -417,8 +417,20 @@ public class CreateOrderDto
     [JsonPropertyName("notas_cliente")]
     public string? NotasCliente { get; set; }
 
+    [JsonPropertyName("visit_token")]
+    public string? VisitToken { get; set; }
+
     [JsonPropertyName("items")]
     public List<CreateOrderItemDto> Items { get; set; } = new();
+}
+
+public class VerifyQrDto
+{
+    [JsonPropertyName("mesa")]
+    public string Mesa { get; set; } = string.Empty;
+
+    [JsonPropertyName("sig")]
+    public string Sig { get; set; } = string.Empty;
 }
 
 public class CallWaiterDto
@@ -428,6 +440,9 @@ public class CallWaiterDto
 
     [JsonPropertyName("motivo")]
     public string? Motivo { get; set; }
+
+    [JsonPropertyName("visit_token")]
+    public string? VisitToken { get; set; }
 }
 
 public class RequestBillDto
@@ -446,6 +461,9 @@ public class RequestBillDto
 
     [JsonPropertyName("split_count")]
     public int? SplitCount { get; set; }
+
+    [JsonPropertyName("visit_token")]
+    public string? VisitToken { get; set; }
 }
 
 public class CreateReviewDto

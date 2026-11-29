@@ -11,19 +11,42 @@ public class OrdersController : ControllerBase
 {
     private readonly OrderService _orderService;
     private readonly IStoreRepository _db;
+    private readonly QrSecurityService _qrSecurity;
 
-    public OrdersController(OrderService orderService, IStoreRepository db)
+    public OrdersController(OrderService orderService, IStoreRepository db, QrSecurityService qrSecurity)
     {
         _orderService = orderService;
         _db = db;
+        _qrSecurity = qrSecurity;
     }
 
     [HttpPost]
-    public async Task<IActionResult> CreateOrder([FromBody] CreateOrderDto payload)
+    public async Task<IActionResult> CreateOrder(
+        [FromBody] CreateOrderDto payload,
+        [FromHeader(Name = "x-visit-token")] string? visitTokenHeader)
     {
         try
         {
-            var createdOrder = await _orderService.CreateOrderAsync(payload);
+            var token = !string.IsNullOrWhiteSpace(visitTokenHeader) ? visitTokenHeader : payload?.VisitToken;
+            var mesa = payload?.Mesa?.Trim();
+
+            var isParaLlevar = string.Equals(payload?.TipoServicio, "Para Llevar", StringComparison.OrdinalIgnoreCase)
+                               || string.Equals(mesa, "Para Llevar", StringComparison.OrdinalIgnoreCase);
+
+            if (!isParaLlevar)
+            {
+                var (isValid, _, error) = _qrSecurity.ValidateVisitToken(token, mesa);
+                if (!isValid)
+                {
+                    return StatusCode(403, new
+                    {
+                        success = false,
+                        error = error ?? "Sesión de mesa no autorizada. Debes escanear el código QR de tu mesa."
+                    });
+                }
+            }
+
+            var createdOrder = await _orderService.CreateOrderAsync(payload!);
             return StatusCode(201, new
             {
                 success = true,

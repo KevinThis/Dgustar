@@ -12,19 +12,68 @@ public class TablesController : ControllerBase
     private readonly IStoreRepository _db;
     private readonly OrderService _orderService;
     private readonly AppWebSocketManager _wsManager;
+    private readonly QrSecurityService _qrSecurity;
 
-    public TablesController(IStoreRepository db, OrderService orderService, AppWebSocketManager wsManager)
+    public TablesController(
+        IStoreRepository db,
+        OrderService orderService,
+        AppWebSocketManager wsManager,
+        QrSecurityService qrSecurity)
     {
         _db = db;
         _orderService = orderService;
         _wsManager = wsManager;
+        _qrSecurity = qrSecurity;
     }
 
     [HttpGet]
     public IActionResult GetTables()
     {
         var mesas = _db.GetTables();
-        return Ok(new { ok = true, mesas });
+        var signatures = mesas.ToDictionary(m => m, m => _qrSecurity.GenerateSignature(m));
+        return Ok(new { ok = true, mesas, signatures });
+    }
+
+    [HttpGet("signature")]
+    public IActionResult GetTableSignature([FromQuery] string mesa)
+    {
+        if (string.IsNullOrWhiteSpace(mesa))
+        {
+            return BadRequest(new { ok = false, error = "Nombre de mesa requerido." });
+        }
+        var cleanMesa = mesa.Trim();
+        var sig = _qrSecurity.GenerateSignature(cleanMesa);
+        return Ok(new { ok = true, mesa = cleanMesa, sig });
+    }
+
+    [HttpPost("verify-qr")]
+    public IActionResult VerifyTableQr([FromBody] VerifyQrDto dto)
+    {
+        if (string.IsNullOrWhiteSpace(dto?.Mesa) || string.IsNullOrWhiteSpace(dto?.Sig))
+        {
+            return BadRequest(new { ok = false, error = "Mesa y firma criptográfica son requeridas." });
+        }
+
+        var cleanMesa = dto.Mesa.Trim();
+        var validTables = _db.GetTables();
+        if (!validTables.Contains(cleanMesa, StringComparer.OrdinalIgnoreCase))
+        {
+            return NotFound(new { ok = false, error = $"La mesa '{cleanMesa}' no está registrada en el restaurante." });
+        }
+
+        if (!_qrSecurity.ValidateSignature(cleanMesa, dto.Sig))
+        {
+            return StatusCode(403, new { ok = false, error = "Código QR inválido o manipulado manualmente." });
+        }
+
+        var visitToken = _qrSecurity.GenerateVisitToken(cleanMesa);
+        return Ok(new
+        {
+            ok = true,
+            mesa = cleanMesa,
+            visitToken,
+            expiresIn = 14400 // 4 horas
+        });
     }
 
     [HttpGet("{mesa}/account")]
@@ -39,9 +88,20 @@ public class TablesController : ControllerBase
     }
 
     [HttpPost("{mesa}/call-waiter")]
-    public async Task<IActionResult> CallWaiter(string mesa, [FromBody] CallWaiterDto? body)
+    public async Task<IActionResult> CallWaiter(
+        string mesa,
+        [FromBody] CallWaiterDto? body,
+        [FromHeader(Name = "x-visit-token")] string? visitTokenHeader)
     {
         var cleanMesa = !string.IsNullOrWhiteSpace(mesa) ? mesa.Trim() : "Mesa";
+        var token = !string.IsNullOrWhiteSpace(visitTokenHeader) ? visitTokenHeader : body?.VisitToken;
+
+        var (isValid, _, error) = _qrSecurity.ValidateVisitToken(token, cleanMesa);
+        if (!isValid)
+        {
+            return StatusCode(403, new { ok = false, error = error ?? "Sesión de mesa no autorizada. Escanea el código QR de la mesa." });
+        }
+
         var comensal = !string.IsNullOrWhiteSpace(body?.Comensal) ? body.Comensal.Trim() : "Comensal";
         var motivo = !string.IsNullOrWhiteSpace(body?.Motivo) ? body.Motivo.Trim() : "Asistencia en mesa";
 
@@ -65,9 +125,20 @@ public class TablesController : ControllerBase
     }
 
     [HttpPost("{mesa}/request-bill")]
-    public async Task<IActionResult> RequestBill(string mesa, [FromBody] RequestBillDto? body)
+    public async Task<IActionResult> RequestBill(
+        string mesa,
+        [FromBody] RequestBillDto? body,
+        [FromHeader(Name = "x-visit-token")] string? visitTokenHeader)
     {
         var cleanMesa = !string.IsNullOrWhiteSpace(mesa) ? mesa.Trim() : "Mesa";
+        var token = !string.IsNullOrWhiteSpace(visitTokenHeader) ? visitTokenHeader : body?.VisitToken;
+
+        var (isValid, _, error) = _qrSecurity.ValidateVisitToken(token, cleanMesa);
+        if (!isValid)
+        {
+            return StatusCode(403, new { ok = false, error = error ?? "Sesión de mesa no autorizada. Escanea el código QR de la mesa." });
+        }
+
         var billData = new
         {
             id = $"bill-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}",

@@ -60,12 +60,101 @@
     }
   </style>
   <script>
-    // Una entrada nueva al menú debe comenzar con el QR de la mesa.
-    // La mesa se conserva mientras el usuario navega dentro de la PWA,
-    // pero no se reutiliza automáticamente al abrir una nueva entrada.
+    // Interceptor global para adjuntar x-visit-token en todas las peticiones API
+    (() => {
+      const origFetch = window.fetch;
+      window.fetch = function (...args) {
+        let [resource, config] = args;
+        const visitToken = sessionStorage.getItem("ar_menu_visit_token") || localStorage.getItem("ar_menu_visit_token");
+        if (visitToken) {
+          if (resource instanceof Request) {
+            if (!resource.headers.has("x-visit-token")) {
+              resource.headers.append("x-visit-token", visitToken);
+            }
+          } else {
+            config = config || {};
+            config.headers = config.headers || {};
+            if (config.headers instanceof Headers) {
+              if (!config.headers.has("x-visit-token")) config.headers.append("x-visit-token", visitToken);
+            } else if (Array.isArray(config.headers)) {
+              config.headers.push(["x-visit-token", visitToken]);
+            } else {
+              config.headers["x-visit-token"] = visitToken;
+            }
+            args[1] = config;
+          }
+        }
+        return origFetch.apply(this, args);
+      };
+    })();
+
+    // Una entrada nueva al menú debe comenzar con el QR legítimo y firmado de la mesa.
+    // La mesa se conserva mientras el usuario navega dentro de la PWA con su VisitToken,
+    // pero se bloquea cualquier intento de manipulación manual en la URL.
     (() => {
       const path = window.location.pathname;
-      const hasTableFromQr = new URLSearchParams(window.location.search).has("mesa");
+      const searchParams = new URLSearchParams(window.location.search);
+      const paramMesa = searchParams.get("mesa");
+      const paramSig = searchParams.get("sig");
+      const hasTableFromQr = Boolean(paramMesa && paramSig);
+
+      // Si intentaron escribir ?mesa= sin firma &sig=, purgar cualquier dato previo y bloquear
+      if (paramMesa && !paramSig) {
+        [
+          "ar_menu_active_visit_table",
+          "ar_menu_active_visit_time",
+          "ar_menu_active_visit_order",
+          "ar_menu_active_visit_orders_list",
+          "ar_menu_table",
+          "ar_menu_table_time",
+          "ar_menu_table_session",
+          "ar_menu_visit_token"
+        ].forEach((key) => {
+          localStorage.removeItem(key);
+          sessionStorage.removeItem(key);
+        });
+      }
+
+      // Si vienen mesa y firma válidos en la URL, verificar criptográficamente con el backend
+      if (hasTableFromQr) {
+        fetch("/api/tables/verify-qr", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mesa: paramMesa, sig: paramSig })
+        })
+          .then((res) => res.json())
+          .then((data) => {
+            if (data && data.ok && data.visitToken) {
+              sessionStorage.setItem("ar_menu_visit_token", data.visitToken);
+              localStorage.setItem("ar_menu_visit_token", data.visitToken);
+              sessionStorage.setItem("ar_menu_active_visit_table", data.mesa);
+              localStorage.setItem("ar_menu_table", data.mesa);
+              localStorage.setItem("ar_menu_active_visit_time", String(Date.now()));
+              const lock = document.getElementById("qr-entry-lock");
+              if (lock) lock.hidden = true;
+            } else {
+              // Firma inválida o alterada
+              [
+                "ar_menu_active_visit_table",
+                "ar_menu_active_visit_time",
+                "ar_menu_active_visit_order",
+                "ar_menu_table",
+                "ar_menu_visit_token"
+              ].forEach((k) => {
+                localStorage.removeItem(k);
+                sessionStorage.removeItem(k);
+              });
+              const lock = document.getElementById("qr-entry-lock");
+              if (lock) {
+                lock.hidden = false;
+                const p = lock.querySelector("p");
+                if (p) p.textContent = "Código QR inválido o manipulado. Por favor, escanea el código físico de tu mesa.";
+              }
+            }
+          })
+          .catch((err) => console.warn("[QR Handshake] Error verificando QR:", err));
+      }
+
       const savedOrderToken = localStorage.getItem("ar_menu_active_visit_order") ||
         sessionStorage.getItem("ar_menu_active_visit_order");
       const savedOrdersRaw = localStorage.getItem("ar_menu_active_visit_orders_list") ||
@@ -74,7 +163,7 @@
       try {
         const parsedOrders = JSON.parse(savedOrdersRaw || "[]");
         savedOrders = Array.isArray(parsedOrders) ? parsedOrders : [];
-      } catch { /* datos locales dañados: se solicitará el QR */ }
+      } catch { /* datos locales dañados */ }
       const activeStates = new Set(["NUEVO", "ACEPTADO", "EN_PREPARACION", "LISTO"]);
       const activeSavedOrder = savedOrders.find((order) =>
         order && order.order_token === savedOrderToken && activeStates.has(order.estado)
@@ -156,15 +245,26 @@
       const setupQrEntryLock = () => {
         const lock = document.getElementById("qr-entry-lock");
         if (!lock) return;
-        const hasTable = () => params.has("mesa") || Boolean(
-          localStorage.getItem("ar_menu_table") ||
-          sessionStorage.getItem("ar_menu_table_session") ||
-          localStorage.getItem("ar_menu_active_visit_table") ||
-          sessionStorage.getItem("ar_menu_active_visit_table")
+
+        // Si se intentó escribir ?mesa= en la URL sin firma criptográfica, bloqueo rotundo
+        const isTamperedUrl = params.has("mesa") && !params.has("sig");
+        const hasVerifiedQrParam = params.has("mesa") && params.has("sig");
+        const hasActiveVerifiedSession = Boolean(
+          (sessionStorage.getItem("ar_menu_visit_token") || localStorage.getItem("ar_menu_visit_token")) &&
+          (localStorage.getItem("ar_menu_table") ||
+           sessionStorage.getItem("ar_menu_table_session") ||
+           localStorage.getItem("ar_menu_active_visit_table") ||
+           sessionStorage.getItem("ar_menu_active_visit_table"))
         );
+
+        const hasTable = () => !isTamperedUrl && (hasVerifiedQrParam || hasActiveVerifiedSession);
 
         if (lock && (path === "/" || path === "/menu") && !hasTable()) {
           lock.hidden = false;
+          if (isTamperedUrl) {
+            const p = lock.querySelector("p");
+            if (p) p.textContent = "Acceso bloqueado: la URL fue manipulada manualmente sin firma de QR física.";
+          }
           const openScanner = () => {
             const button = document.querySelector('button[aria-label="Mesa física verificada por QR"]');
             if (button && (button.textContent || "").includes("Escanear mesa")) button.click();
@@ -174,7 +274,7 @@
             if (hasTable()) {
               lock.hidden = true;
               window.clearInterval(timer);
-            } else {
+            } else if (!isTamperedUrl) {
               openScanner();
             }
           }, 250);
@@ -189,8 +289,8 @@
       }
     })();
   </script>
-  <script type="module" crossorigin src="/assets/index-CebOQXM1.js?v=7"></script>
-  <link rel="stylesheet" crossorigin href="/assets/index-BV5RYNIR.css?v=7">
+  <script type="module" crossorigin src="/assets/index-CebOQXM1.js?v=8"></script>
+  <link rel="stylesheet" crossorigin href="/assets/index-BV5RYNIR.css?v=8">
 
   <!-- El personal puede cobrar, pero no necesita consultar el reporte de caja.
        Evita que el 401 esperado de ese reporte se interprete como sesión vencida. -->

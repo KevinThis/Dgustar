@@ -15,6 +15,7 @@ builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, relo
 // 1. Registro de Servicios e Inyección de Dependencias
 builder.Services.AddSingleton<IStoreRepository, StoreRepository>();
 builder.Services.AddSingleton<AppWebSocketManager>();
+builder.Services.AddSingleton<QrSecurityService>();
 builder.Services.AddScoped<OrderService>();
 
 // 2. Controladores con serialización JSON uniforme
@@ -109,16 +110,18 @@ if (!app.Environment.IsProduction())
     });
 }
 
-// El menú solo puede abrirse desde un QR de mesa. Los accesos directos sin
-// mesa se envían al mismo shell de la PWA con la bandera que abre el escáner.
+// El menú solo puede abrirse desde un QR de mesa legítimo y firmado.
+// Si no hay mesa o si se intenta manipular la URL con una mesa sin firma criptográfica válida,
+// se redirige al shell de la PWA con la bandera que exige escanear el QR físico.
 app.Use(async (context, next) =>
 {
     var path = context.Request.Path.Value;
     var isMenuEntry = string.Equals(path, "/", StringComparison.OrdinalIgnoreCase)
         || string.Equals(path, "/menu", StringComparison.OrdinalIgnoreCase);
     var hasTable = !string.IsNullOrWhiteSpace(context.Request.Query["mesa"]);
+    var hasSig = !string.IsNullOrWhiteSpace(context.Request.Query["sig"]);
 
-    if (isMenuEntry && !hasTable && !context.Request.Query.ContainsKey("qr"))
+    if (isMenuEntry && (!hasTable || !hasSig) && !context.Request.Query.ContainsKey("qr"))
     {
         context.Response.Redirect("/menu?qr=required");
         return;

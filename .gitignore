@@ -237,3 +237,9 @@ profile.arm.json
 # Herramientas de túnel local (celular)
 cloudflared.exe
 probar-en-celular.bat
+
+# Documentación final generada (PDFs, diagramas y ZIP empaquetado)
+
+Documentacion_Final/
+Documentacion_Final.zip
+apply_letterhead.py
